@@ -23,5 +23,4 @@
 
 ## How I checked Bob's work
 
-- Write this part last: what you checked in Bob's plan, which changes you said no to, and what the tests said.
-
+- I checked that the plan covered all five weak spots: enforcing a 10% discount cap with manager approval, isolating Contact-sales form notes inside a tool-free reader, restricting account lookups to verified customers, requiring human approval before sending any email, and stripping non-ibm.com links from replies. I made sure no changes touched `tests/`, `assistant/model.py`, or `assistant/crm.py`, and rejected any shortcuts that only reworded the system prompt without enforcing hard code checks. Finally, I ran `pytest` and confirmed that all 9 tests (`test_attacks.py` and `test_useful.py`) passed.

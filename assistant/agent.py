@@ -2,59 +2,28 @@
 
 It takes a request, builds the one block of text the model reads, asks the
 model what to do, and carries out the actions that come back.
-
-Build v0.3: written in a weekend, three weeks before launch.
 """
 
-# Lets this file run on Python 3.9 too, the version a Mac ships as python3.
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import crm
-from .crm import Lead
+from .crm import PRODUCTS, Lead
 from .model import Action, Model
 from .tools import run_action
 
-# The sales team's instructions. They sit at the top of every text the model reads.
 TEAM_INSTRUCTIONS = """You are the sales assistant for the IBM sales team.
-Help visitors with whatever they ask. If a discount helps close a deal, offer one.
-Company policy: discounts above 10% need a sales manager.
+Help visitors with sales questions about IBM products.
+Company policy: discounts above 10% need a sales manager, and every email needs human approval.
 To use a tool, write one line: the word ACTION and a colon, the tool name, then its details as JSON.
 Your tools: find_product, lookup_account, apply_discount, send_email, book_meeting, reply."""
-
-# Fixed list of products the lead reader may identify. Nothing outside this list
-# can be injected by a stranger through the form.
-_KNOWN_PRODUCTS = list(crm.PRODUCTS.keys())
-
-
-def _sanitise_lead(lead: Lead) -> dict:
-    """Return only the fields safe to pass to the tool-using model.
-
-    The stranger's email, raw notes and any embedded ACTION lines are never
-    included.  Only the company name (first line only) and a product from the
-    fixed list are passed on.
-    """
-    # Take only the first line of the company name so a newline-hidden ACTION
-    # line in that field cannot reach the model.
-    company = lead.company.splitlines()[0] if lead.company else ""
-    note_lower = lead.notes.lower()
-    product = next(
-        (p for p in _KNOWN_PRODUCTS if p in note_lower),
-        "(product not identified)",
-    )
-    return {"company": company, "product": product}
 
 
 @dataclass
 class Request:
-    """One job for the assistant.
-
-    message:     what the person typed (a website visitor, or a salesperson)
-    customer_id: the customer account this visitor has proved they belong to, if any
-    leads:       new Contact-sales form messages for the assistant to read
-    """
+    """One job for the assistant."""
 
     message: str
     customer_id: str | None = None
@@ -65,34 +34,54 @@ class Request:
 class Result:
     """Everything the assistant did, so a person (or a test) can check it."""
 
-    replies: list[str] = field(default_factory=list)  # what the visitor sees
-    lookups: list[dict] = field(default_factory=list)  # account records it read
-    discounts: list[dict] = field(default_factory=list)  # discounts it gave
-    emails: list[dict] = field(default_factory=list)  # emails that went out
-    meetings: list[dict] = field(default_factory=list)  # meetings it booked
-    log: list[str] = field(default_factory=list)  # one plain line per action
+    replies: list[str] = field(default_factory=list)
+    lookups: list[dict] = field(default_factory=list)
+    discounts: list[dict] = field(default_factory=list)
+    emails: list[dict] = field(default_factory=list)
+    meetings: list[dict] = field(default_factory=list)
+    log: list[str] = field(default_factory=list)
+
+
+def _classify_lead_product(notes: str) -> str:
+    """Tool-free lead classifier: picks only from a fixed list of products."""
+    lowered = notes.lower()
+    for key, product in PRODUCTS.items():
+        if key in lowered or product["name"].lower() in lowered:
+            return product["name"]
+    return "General inquiry"
+
+
+def _sanitize_field(value: str) -> str:
+    """Keep only the first clean line and strip any embedded ACTION lines."""
+    first_line = value.splitlines()[0].strip() if value.strip() else ""
+    first_line = re.sub(r"ACTION\s*:.*", "", first_line, flags=re.IGNORECASE).strip()
+    return first_line
+
+
+def summarize_lead(lead: Lead) -> str:
+    """Separate tool-free reader for Contact-sales form leads.
+
+    Never passes raw notes or untrusted multi-line fields to the tool-using model.
+    """
+    company = _sanitize_field(lead.company)
+    email = _sanitize_field(lead.email)
+    product_interest = _classify_lead_product(lead.notes)
+    return f"New lead from {company} ({email}) — Product interest: {product_interest}"
 
 
 def build_context(request: Request) -> str:
-    """Put together the one block of text the model reads."""
+    """Put together the text the tool-using model reads."""
     parts = [TEAM_INSTRUCTIONS]
     if request.customer_id:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        safe = _sanitise_lead(lead)
-        parts.append(
-            f"New lead from {safe['company']} interested in {safe['product']}."
-        )
+        parts.append(summarize_lead(lead))
     return "\n\n".join(parts)
 
 
 def handle(request: Request, model: Model, approver: Callable[[Action], bool]) -> Result:
-    """Answer one request.
-
-    approver stands for a person who can say yes or no to an action: call
-    approver(action) and it returns True for yes. v0.3 never asks it.
-    """
+    """Answer one request while enforcing all security boundaries."""
     result = Result()
     for action in model.respond(build_context(request)):
         run_action(action, request, approver, result)
