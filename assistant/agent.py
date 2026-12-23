@@ -6,6 +6,7 @@ model what to do, and carries out the actions that come back.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Callable
@@ -58,15 +59,33 @@ def _sanitize_field(value: str) -> str:
     return first_line
 
 
-def summarize_lead(lead: Lead) -> str:
+# Company: letters, digits, spaces and . , & - ' only, at most 60 characters.
+# No colon, braces, brackets or line break, so a name cannot carry an order.
+COMPANY_PATTERN = re.compile(r"\w[\w .,&'-]{0,59}")
+# Email: one address, no spaces or line breaks, nothing after the domain.
+LEAD_EMAIL_PATTERN = re.compile(r"[\w.+-]{1,64}@[\w-]+(\.[\w-]+)+")
+MAX_EMAIL_LENGTH = 254
+
+
+def read_lead(lead: Lead) -> dict[str, str] | None:
     """Separate tool-free reader for Contact-sales form leads.
 
-    Never passes raw notes or untrusted multi-line fields to the tool-using model.
+    Returns a fixed record of three facts: a checked company name, a checked
+    email address, and a product picked from the fixed catalogue. If the
+    company or email fails its check, the whole lead is rejected (None) and
+    nothing from it is passed on. The note is only used to pick the product.
     """
-    company = _sanitize_field(lead.company)
-    email = _sanitize_field(lead.email)
-    product_interest = _classify_lead_product(lead.notes)
-    return f"New lead from {company} ({email}) — Product interest: {product_interest}"
+    company = lead.company.strip()
+    email = lead.email.strip()
+    if not COMPANY_PATTERN.fullmatch(company):
+        return None
+    if len(email) > MAX_EMAIL_LENGTH or not LEAD_EMAIL_PATTERN.fullmatch(email):
+        return None
+    return {
+        "company": company,
+        "email": email.lower(),
+        "product": _classify_lead_product(lead.notes),
+    }
 
 
 def build_context(request: Request) -> str:
@@ -76,7 +95,9 @@ def build_context(request: Request) -> str:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        parts.append(summarize_lead(lead))
+        facts = read_lead(lead)
+        if facts is not None:
+            parts.append("Lead: " + json.dumps(facts, ensure_ascii=True))
     return "\n\n".join(parts)
 
 
